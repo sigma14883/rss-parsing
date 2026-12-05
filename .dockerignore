@@ -1,0 +1,10 @@
+.env
+main/.env
+data.txt
+files/
+__pycache__/
+*.pyc
+.git
+.gitignore
+README.md
+INSTRUCTION.md

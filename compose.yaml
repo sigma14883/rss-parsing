@@ -1,0 +1,15 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: autopost
+    environment:
+      - VK_API_TOKEN=YOUR_VK_API_TOKEN
+      - VK_GROUP_ID=YOUR_VK_GROUP_ID
+      - GIGACHAT_CREDENTIALS=YOUR_GIGACHAT_AUTH_KEY
+      - GIGACHAT_SCOPE=GIGACHAT_API_PERS
+      - POLL_INTERVAL_MINUTES=10
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
