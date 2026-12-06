@@ -40,6 +40,13 @@ HTTP_HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; autopost-bot/1.0)'}
 # --- VK ---
 VK_API_TOKEN = os.getenv('VK_API_TOKEN')
 VK_GROUP_ID = abs(int(os.getenv('VK_GROUP_ID', '0')))
+# Токен пользователя — администратора группы (права wall, photos). Необязателен.
+# Токен сообщества не умеет загружать фото на стену (ВК: [27] method is unavailable with group auth).
+VK_USER_TOKEN = os.getenv('VK_USER_TOKEN')
+# Если фото загрузить нельзя: 'link' — прикрепить ссылку на статью (ВК сам покажет карточку
+# с картинкой), 'none' — публиковать только текст.
+IMAGE_FALLBACK = os.getenv('IMAGE_FALLBACK', 'link').lower()
+photo_upload_disabled = False
 
 # --- GigaChat рерайтер (опционально) ---
 GIGACHAT_CREDENTIALS = os.getenv('GIGACHAT_CREDENTIALS')
@@ -68,7 +75,8 @@ if REWRITE_ENABLED:
         verify_ssl_certs=False,  # НУЦ Минцифры; для строгой проверки поставь True и добавь сертификат
     )
 
-vk_session = VkApi(token=VK_API_TOKEN)
+# Если задан VK_USER_TOKEN, и загрузка фото, и публикация идут через него (from_group=1 — пост от имени группы).
+vk_session = VkApi(token=VK_USER_TOKEN or VK_API_TOKEN)
 vk = vk_session.get_api()
 uploader = VkUpload(vk)
 
@@ -192,18 +200,29 @@ def rewrite_text(text: str) -> str:
 # ---------------------------------------------------------------- VK
 
 def publish_to_vk(item: dict, article_title: str, body: str, image_path):
+    global photo_upload_disabled
     source_text = f"{article_title or item['title']}\n\n{body or item['description']}".strip()
     text = rewrite_text(source_text)
     post_text = text
 
     attachments = []
-    if image_path:
+    if image_path and not photo_upload_disabled:
         try:
             photos = uploader.photo_wall(photos=[image_path], group_id=VK_GROUP_ID)
             attachments += [f"photo{p['owner_id']}_{p['id']}" for p in photos
                             if 'owner_id' in p and 'id' in p]
         except Exception as e:
-            logging.error(f'VK photo upload failed, posting without image: {e}')
+            if '[27]' in str(e) or 'group auth' in str(e):
+                # Токен сообщества не может грузить фото: больше не пытаемся, пока не зададут VK_USER_TOKEN.
+                photo_upload_disabled = True
+                logging.warning('Group token cannot upload photos; set VK_USER_TOKEN to enable. '
+                                f'Fallback mode: {IMAGE_FALLBACK}')
+            else:
+                logging.error(f'VK photo upload failed: {e}')
+
+    if not attachments and IMAGE_FALLBACK == 'link':
+        # Ссылка на статью: ВК строит карточку-превью с картинкой сам.
+        attachments.append(item['link'])
 
     response = vk.wall.post(
         owner_id=-VK_GROUP_ID,
@@ -217,7 +236,7 @@ def publish_to_vk(item: dict, article_title: str, body: str, image_path):
 
 def process_item(item: dict) -> None:
     image_url, article_title, body = fetch_article(item['link'])
-    image_path = download_image(image_url) if image_url else None
+    image_path = download_image(image_url) if image_url and not photo_upload_disabled else None
     try:
         publish_to_vk(item, article_title, body, image_path)
     finally:
@@ -228,8 +247,8 @@ def process_item(item: dict) -> None:
 # ---------------------------------------------------------------- планировщик
 
 async def main():
-    if not VK_API_TOKEN or not VK_GROUP_ID:
-        raise SystemExit('Задайте VK_API_TOKEN и VK_GROUP_ID')
+    if not (VK_USER_TOKEN or VK_API_TOKEN) or not VK_GROUP_ID:
+        raise SystemExit('Задайте VK_API_TOKEN (или VK_USER_TOKEN) и VK_GROUP_ID')
 
     first_run = not os.path.exists(STATE_FILE)
     seen = load_seen()
